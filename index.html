@@ -119,6 +119,12 @@ select{font:inherit;background:#2b2b2e;color:#eee;border:0;border-radius:8px;pad
 
 <input type="file" id="fileIn" accept="image/*" multiple hidden>
 <input type="file" id="camIn" accept="image/*" capture="environment" hidden>
+<div id="gate" style="position:fixed;inset:0;z-index:20;background:#111;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px">
+  <div style="font-size:20px;font-weight:600">文件掃描器</div>
+  <input id="gateIn" type="password" inputmode="numeric" autocomplete="off" placeholder="請輸入密碼" style="font:inherit;font-size:18px;text-align:center;background:#2b2b2e;color:#eee;border:0;border-radius:10px;padding:12px;width:min(260px,80vw)">
+  <button id="gateBtn" class="primary" style="width:min(260px,80vw)">進入</button>
+  <div id="gateErr" style="color:#ff6b6b;min-height:20px"></div>
+</div>
 <div id="toast"></div>
 
 <script>
@@ -654,7 +660,20 @@ $('shareBtn').onclick=()=>withBusy($('shareBtn'),async()=>{
   await navigator.share({files:[f]}).catch(()=>{});
 });
 
-updateDone();startCamera();
+function cyrb53(str,seed=0){let h1=0xdeadbeef^seed,h2=0x41c6ce57^seed;for(let i=0;i<str.length;i++){const c=str.charCodeAt(i);h1=Math.imul(h1^c,2654435761);h2=Math.imul(h2^c,1597334677);}
+  h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);
+  return 4294967296*(2097151&h2)+(h1>>>0);}
+const PASS_HASH=8003358849792498;
+function init(){$('gate').style.display='none';updateDone();startCamera();}
+if(sessionStorage.getItem('unlocked')==='1')init();
+else{
+  const g=$('gate');g.style.display='flex';
+  const tryPass=()=>{
+    if(cyrb53($('gateIn').value.trim())===PASS_HASH){sessionStorage.setItem('unlocked','1');init();}
+    else{$('gateErr').textContent='密碼錯誤';$('gateIn').value='';}
+  };
+  $('gateBtn').onclick=tryPass;$('gateIn').onkeydown=e=>{if(e.key==='Enter')tryPass();};
+}
 </script>
 </body>
 </html>
