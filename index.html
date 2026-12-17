@@ -95,7 +95,7 @@ select{font:inherit;background:#2b2b2e;color:#eee;border:0;border-radius:8px;pad
       <button data-mode="bw" class="on">黑白</button>
     </div>
     <div class="row" id="bwRow">
-      <label>淡</label><input type="range" id="bwRange" min="1" max="100" value="60"><label>濃 (黑白對比)</label>
+      <label>淡</label><input type="range" id="bwRange" min="1" max="100" value="63"><label>濃 (黑白對比)</label>
     </div>
     <div class="row">
       <label>檔名</label><input type="text" id="pdfName" placeholder="例如：股票委託書（不填自動命名）" style="flex:1;min-width:140px;font:inherit;background:#2b2b2e;color:#eee;border:0;border-radius:8px;padding:8px"><label>.pdf</label>
@@ -220,7 +220,52 @@ function orderQuad(Q){
   return [Q[k],Q[(k+1)%4],Q[(k+2)%4],Q[(k+3)%4]]; // TL,TR,BR,BL
 }
 
-function compQuad(mask,w,h){
+/* 四邊形四條邊上，有多少比例落在明顯邊緣上（貼齊畫面邊緣的部分視為有支撐） */
+function edgeSupport(q,mag,w,h,thr){
+  let tot=0,hit=0;
+  for(let i=0;i<4;i++){
+    const a=q[i],b=q[(i+1)%4],L=Math.hypot(b[0]-a[0],b[1]-a[1]),n=Math.max(8,Math.round(L/3));
+    for(let k=1;k<n;k++){
+      const x=a[0]+(b[0]-a[0])*k/n,y=a[1]+(b[1]-a[1])*k/n;tot++;
+      if(x<3||y<3||x>w-4||y>h-4){hit++;continue;}
+      let m=0;
+      for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){const v=mag[Math.round(y+dy)*w+Math.round(x+dx)];if(v>m)m=v;}
+      if(m>thr)hit++;
+    }
+  }
+  return hit/tot;
+}
+
+/* 把每條邊沿法線方向微調到最強的邊緣，再重新求四個角 */
+function refineQuad(q,mag,w,h,range){
+  const lines=[];
+  for(let i=0;i<4;i++){
+    const a=q[i],b=q[(i+1)%4],dx=b[0]-a[0],dy=b[1]-a[1],L=Math.hypot(dx,dy)||1,nx=-dy/L,ny=dx/L;
+    const n=Math.max(10,Math.round(L/2));let best=0,bs=-1;
+    for(let d=-range;d<=range;d++){
+      let s=0,c=0;
+      for(let k=Math.round(n*0.1);k<=Math.round(n*0.9);k++){
+        const x=Math.round(a[0]+dx*k/n+nx*d),y=Math.round(a[1]+dy*k/n+ny*d);
+        if(x<2||y<2||x>w-3||y>h-3)continue;
+        s+=Math.max(mag[y*w+x],mag[y*w+x-1],mag[y*w+x+1],mag[(y-1)*w+x],mag[(y+1)*w+x]);c++;
+      }
+      if(c<n*0.4)continue;
+      s=s/c*(1-0.012*Math.abs(d));
+      if(s>bs){bs=s;best=d;}
+    }
+    lines.push([[a[0]+nx*best,a[1]+ny*best],[dx,dy]]);
+  }
+  const out=[];
+  for(let i=0;i<4;i++){
+    const [p1,r]=lines[(i+3)%4],[p2,q2]=lines[i],den=cross(r,q2);
+    if(Math.abs(den)<1e-9){out.push(q[i]);continue;}
+    const t=cross(sub(p2,p1),q2)/den,X=[p1[0]+t*r[0],p1[1]+t*r[1]];
+    out.push(Math.hypot(X[0]-q[i][0],X[1]-q[i][1])>range*4?q[i]:X);
+  }
+  return out;
+}
+
+function compQuad(mask,w,h,mag,thrE){
   const N=w*h,lab=new Int32Array(N),stack=new Int32Array(N);
   let best=0,bestCnt=0,cur=0;
   for(let s=0;s<N;s++){
@@ -241,23 +286,25 @@ function compQuad(mask,w,h){
   const hull=convexHull(pts);
   if(hull.length<4)return null;
   const hullArea=polyArea(hull);
-  const quad=orderQuad(reduceTo4(hull));
+  let quad=orderQuad(reduceTo4(hull));
+  const cl=p=>[Math.min(w-1,Math.max(0,p[0])),Math.min(h-1,Math.max(0,p[1]))];
+  quad=quad.map(cl);
   const quadArea=polyArea(quad);
   if(quadArea<1)return null;
   const frac=quadArea/N;
-  if(frac<0.12||frac>0.97)return null;
-  // 四邊形是否近似矩形（角度 50°~130°）
+  if(frac<0.1||frac>0.98)return null;
+  quad=refineQuad(quad,mag,w,h,Math.max(3,Math.round(w*0.012))).map(cl);
+  const qa=polyArea(quad);
+  if(qa<N*0.08)return null;
   let ok=true;
   for(let i=0;i<4;i++){
     const a=sub(quad[(i+3)%4],quad[i]),b=sub(quad[(i+1)%4],quad[i]);
     const cs=(a[0]*b[0]+a[1]*b[1])/(Math.hypot(...a)*Math.hypot(...b)+1e-9);
     if(Math.abs(cs)>0.64)ok=false;
   }
-  let touch=0;const mx=w*0.015,my=h*0.015;
-  for(const p of quad)if(p[0]<mx||p[0]>w-1-mx||p[1]<my||p[1]>h-1-my)touch++;
-  const fit=Math.min(1,hullArea/quadArea);
-  const score=Math.pow(fit,3)*Math.sqrt(frac)*(ok?1:0.4)*Math.pow(0.85,touch);
-  return {quad,score};
+  const fit=Math.min(1,hullArea/quadArea),sup=edgeSupport(quad,mag,w,h,thrE*0.5);
+  const score=Math.pow(fit,2)*Math.pow(sup,2)*Math.sqrt(qa/N)*(ok?1:0.4);
+  return {quad,score,sup};
 }
 
 /* 偵測文件四邊形。回傳 [[x,y]*4]（影像像素座標，TL,TR,BR,BL）或 null */
@@ -271,16 +318,23 @@ function detectQuad(data,w,h){
     const m=Math.abs(gx)+Math.abs(gy);mag[i]=m;sum+=m;sum2+=m*m;n++;
   }
   const mean=sum/n,sd=Math.sqrt(Math.max(0,sum2/n-mean*mean));
-  const thr=Math.max(80,mean+0.8*sd);
-  let em=new Uint8Array(w*h);for(let i=0;i<em.length;i++)em[i]=mag[i]>thr?1:0;
-  em=dilate(dilate(em,w,h),w,h);
-  const t=otsu(bl),bm=new Uint8Array(w*h);for(let i=0;i<bm.length;i++)bm[i]=bl[i]>t?1:0;
-  const cands=[compQuad(em,w,h),compQuad(bm,w,h)].filter(Boolean).sort((a,b)=>b.score-a.score);
+  const thr=Math.max(70,mean+0.8*sd);
+  const masks=[];
+  for(const k of [1,0.55]){
+    const t=Math.max(50,thr*k);let em=new Uint8Array(w*h);
+    for(let i=0;i<em.length;i++)em[i]=mag[i]>t?1:0;
+    masks.push(dilate(dilate(em,w,h),w,h));
+  }
+  const ot=otsu(bl);
+  for(const off of [0,-18,18]){
+    const t=ot+off,bm=new Uint8Array(w*h);for(let i=0;i<bm.length;i++)bm[i]=bl[i]>t?1:0;masks.push(bm);
+  }
+  const cands=masks.map(m=>compQuad(m,w,h,mag,thr)).filter(c=>c&&c.sup>0.4).sort((a,b)=>b.score-a.score);
   return cands.length?cands[0].quad:null;
 }
 
 function detectOnCanvas(cv){
-  const W=Math.min(320,cv.width),H=Math.max(1,Math.round(cv.height*W/cv.width));
+  const W=Math.min(480,cv.width),H=Math.max(1,Math.round(cv.height*W/cv.width));
   const t=document.createElement('canvas');t.width=W;t.height=H;
   const x=t.getContext('2d',{willReadFrequently:true});x.drawImage(cv,0,0,W,H);
   const q=detectQuad(x.getImageData(0,0,W,H).data,W,H);
@@ -328,9 +382,15 @@ function warp(srcCv,q,maxSide=2400){
 }
 
 /* ================= 濾鏡 ================= */
-const settings={mode:'bw',bw:60,size:'a4'};
-const bwT=()=>0.70+settings.bw/100*0.27; // 0.70~0.97
+const settings={mode:'bw',bw:63,size:'a4'};
+const bwT=()=>0.55+settings.bw/100*0.40; // 0.55~0.95，越大字越濃
 
+function maxFilter(src,w,h,r){
+  const tmp=new Uint8Array(w*h),out=new Uint8Array(w*h);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){let m=0;for(let k=Math.max(0,x-r);k<=Math.min(w-1,x+r);k++){const v=src[y*w+k];if(v>m)m=v;}tmp[y*w+x]=m;}
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){let m=0;for(let k=Math.max(0,y-r);k<=Math.min(h-1,y+r);k++){const v=tmp[k*w+x];if(v>m)m=v;}out[y*w+x]=m;}
+  return out;
+}
 function applyFilter(cv){
   if(settings.mode==='orig')return cv;
   const W=cv.width,H=cv.height,ctx=cv.getContext('2d',{willReadFrequently:true});
@@ -343,8 +403,9 @@ function applyFilter(cv){
     for(let yy=y*s;yy<Math.min(H,y*s+s);yy++)for(let xx=x*s;xx<Math.min(W,x*s+s);xx++){const i=(yy*W+xx)*4;a+=(d[i]*77+d[i+1]*150+d[i+2]*29)>>8;c++;}
     small[y*sw+x]=a/c;
   }
-  const R=Math.max(3,Math.round(Math.min(sw,sh)/8));
-  const bg=boxBlur(boxBlur(small,sw,sh,R),sw,sh,Math.max(1,R>>1));
+  // 背景＝「紙張本身的亮度」：先用最大值濾波去掉文字，再平滑，這樣淡字、細字不會被當成背景吃掉
+  const rm=Math.max(2,Math.round(Math.min(sw,sh)/35)),R=Math.max(3,Math.round(Math.min(sw,sh)/12));
+  const bg=boxBlur(boxBlur(maxFilter(small,sw,sh,rm),sw,sh,R),sw,sh,Math.max(1,R>>1));
   const t=bwT(),mode=settings.mode;
   for(let y=0;y<H;y++){
     const fy=Math.min(sh-1.001,Math.max(0,(y+0.5)/s-0.5)),y0=fy|0,ty=fy-y0;
@@ -358,8 +419,8 @@ function applyFilter(cv){
         d[i]=Math.min(255,d[i]*f);d[i+1]=Math.min(255,d[i+1]*f);d[i+2]=Math.min(255,d[i+2]*f);
       }else{
         const g=(d[i]*77+d[i+1]*150+d[i+2]*29)>>8,r=g/b;let v;
-        if(mode==='bw')v=r<t?0:255;
-        else{v=(r-0.4)/0.55;v=v<0?0:v>1?255:v*255;}
+        if(mode==='bw'){v=(r-(t-0.1))/0.14;v=v<0?0:v>1?255:v*255;} // 邊緣略為柔化，細字不會斷
+        else{v=(r-0.35)/0.57;v=v<0?0:v>1?255:v*255;}
         d[i]=d[i+1]=d[i+2]=v;
       }
     }
