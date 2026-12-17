@@ -396,7 +396,7 @@ function applyFilter(cv){
   const W=cv.width,H=cv.height,ctx=cv.getContext('2d',{willReadFrequently:true});
   const img=ctx.getImageData(0,0,W,H),d=img.data;
   // 以縮小圖估算「紙張光照背景」，用來去陰影
-  const s=Math.max(1,Math.round(Math.max(W,H)/300)),sw=Math.ceil(W/s),sh=Math.ceil(H/s);
+  const s=Math.max(1,Math.round(Math.max(W,H)/420)),sw=Math.ceil(W/s),sh=Math.ceil(H/s);
   const small=new Uint8Array(sw*sh);
   for(let y=0;y<sh;y++)for(let x=0;x<sw;x++){
     let a=0,c=0;
@@ -404,22 +404,26 @@ function applyFilter(cv){
     small[y*sw+x]=a/c;
   }
   // 背景＝「紙張本身的亮度」：先用最大值濾波去掉文字，再平滑，這樣淡字、細字不會被當成背景吃掉
-  const rm=Math.max(2,Math.round(Math.min(sw,sh)/35)),R=Math.max(3,Math.round(Math.min(sw,sh)/12));
+  // 半徑取小一點，才能貼著陰影邊界走（手影、書本陰影的硬邊不會留下光暈或黑塊）
+  const rm=Math.max(2,Math.round(Math.min(sw,sh)/75)),R=Math.max(2,rm);
   const bg=boxBlur(boxBlur(maxFilter(small,sw,sh,rm),sw,sh,R),sw,sh,Math.max(1,R>>1));
-  const t=bwT(),mode=settings.mode;
+  const loc=boxBlur(small,sw,sh,rm+1),t=bwT(),mode=settings.mode;
   for(let y=0;y<H;y++){
     const fy=Math.min(sh-1.001,Math.max(0,(y+0.5)/s-0.5)),y0=fy|0,ty=fy-y0;
     for(let x=0;x<W;x++){
       const fx=Math.min(sw-1.001,Math.max(0,(x+0.5)/s-0.5)),x0=fx|0,tx=fx-x0;
       const b0=y0*sw+x0;
       const b=(bg[b0]*(1-tx)+bg[b0+1]*tx)*(1-ty)+(bg[b0+sw]*(1-tx)+bg[b0+sw+1]*tx)*ty+1;
-      const i=(y*W+x)*4;
+      const i=(y*W+x)*4,lc=(loc[b0]*(1-tx)+loc[b0+1]*tx)*(1-ty)+(loc[b0+sw]*(1-tx)+loc[b0+sw+1]*tx)*ty+1;
       if(mode==='color'){
         const f=Math.min(2.5,250/b);
         d[i]=Math.min(255,d[i]*f);d[i+1]=Math.min(255,d[i+1]*f);d[i+2]=Math.min(255,d[i+2]*f);
       }else{
         const g=(d[i]*77+d[i+1]*150+d[i+2]*29)>>8,r=g/b;let v;
-        if(mode==='bw'){v=(r-(t-0.1))/0.14;v=v<0?0:v>1?255:v*255;} // 邊緣略為柔化，細字不會斷
+        if(mode==='bw'){v=(r-(t-0.1))/0.14;v=v<0?0:v>1?255:v*255;
+          // 字一定比「身邊」更暗；陰影邊緣只是緩慢變暗，不算字
+          const rl=(g/lc-0.80)/0.12,vl=rl<0?0:rl>1?255:rl*255;if(vl>v)v=vl;
+          if(g<50)v=0;} // 很黑的內容（印章、塗黑）一律保持黑 // 邊緣略為柔化，細字不會斷
         else{v=(r-0.35)/0.57;v=v<0?0:v>1?255:v*255;}
         d[i]=d[i+1]=d[i+2]=v;
       }
