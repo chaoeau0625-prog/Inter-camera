@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>文件掃描器</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#111;color:#eee;font:15px/1.4 -apple-system,BlinkMacSystemFont,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;overflow:hidden;touch-action:manipulation}
+.screen{position:fixed;inset:0;display:none;flex-direction:column;background:#111}
+.screen.active{display:flex}
+button{font:inherit;color:#eee;background:#2b2b2e;border:0;border-radius:10px;padding:10px 14px;cursor:pointer}
+button:active{filter:brightness(1.3)}
+button.primary{background:#2f7df6;color:#fff;font-weight:600}
+button.danger{color:#ff6b6b}
+button:disabled{opacity:.5}
+.stage{position:relative;flex:1;min-height:0;background:#000;overflow:hidden}
+.stage video,.stage canvas{position:absolute;inset:0;width:100%;height:100%}
+.stage video{object-fit:contain}
+.topbar{position:absolute;top:calc(10px + env(safe-area-inset-top));left:10px;right:10px;display:flex;justify-content:space-between;gap:8px;pointer-events:none}
+.topbar>*{pointer-events:auto}
+.chip{background:rgba(0,0,0,.55);border-radius:20px;padding:7px 12px;font-size:13px;display:inline-flex;align-items:center;gap:6px;color:#fff}
+.hint{position:absolute;left:0;right:0;bottom:14px;text-align:center;font-size:14px;color:#fff;text-shadow:0 1px 3px #000;padding:0 16px;pointer-events:none}
+.hint.err{pointer-events:auto;bottom:auto;top:50%;transform:translateY(-50%)}
+.bar{display:flex;align-items:center;justify-content:space-between;padding:12px 18px calc(12px + env(safe-area-inset-bottom));background:#111;gap:10px}
+.bar .side{min-width:92px}
+#shutter{width:68px;height:68px;border-radius:50%;padding:0;background:#fff;border:5px solid #111;outline:3px solid #fff}
+#shutter:active{background:#ccc}
+.tools{display:flex;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:#111;flex-wrap:wrap;justify-content:center}
+.tools button{flex:1 1 auto}
+#edCanvas{width:100%;height:100%;display:block;touch-action:none}
+.title{padding:calc(10px + env(safe-area-inset-top)) 14px 8px;font-weight:600;text-align:center;background:#111}
+
+/* result */
+.previewWrap{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:10px;background:#1b1b1d}
+#preview{max-width:100%;max-height:100%;background:#fff;box-shadow:0 2px 14px rgba(0,0,0,.6)}
+.thumbs{display:flex;gap:8px;overflow-x:auto;padding:8px 10px;background:#111;min-height:72px}
+.thumbs .th{position:relative;flex:0 0 auto;border:2px solid transparent;border-radius:6px;background:#fff;height:58px}
+.thumbs .th.sel{border-color:#2f7df6}
+.thumbs canvas{height:100%;width:auto;display:block;border-radius:4px}
+.panel{background:#18181a;padding:8px 12px calc(10px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:8px}
+.seg{display:flex;background:#2b2b2e;border-radius:10px;overflow:hidden}
+.seg button{flex:1;border-radius:0;background:transparent;padding:9px 4px}
+.seg button.on{background:#2f7df6;color:#fff;font-weight:600}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.row>button{flex:1 1 0;white-space:nowrap}
+.row label{font-size:13px;color:#aaa;white-space:nowrap}
+.row input[type=range]{flex:1;min-width:120px}
+select{font:inherit;background:#2b2b2e;color:#eee;border:0;border-radius:8px;padding:8px}
+#toast{position:fixed;left:50%;top:18%;transform:translateX(-50%);background:rgba(0,0,0,.85);color:#fff;padding:10px 16px;border-radius:10px;display:none;z-index:9;max-width:80%;text-align:center}
+</style>
+</head>
+<body>
+
+<!-- 相機 -->
+<section id="camScreen" class="screen active">
+  <div class="stage">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="overlay"></canvas>
+    <div class="topbar">
+      <label class="chip"><input type="checkbox" id="autoShot"> 穩定後自動拍照</label>
+      <button id="flipBtn" class="chip">切換鏡頭</button>
+    </div>
+    <div id="hint" class="hint">將文件放進畫面，綠框會自動框住四個角</div>
+  </div>
+  <div class="bar">
+    <button id="importBtn" class="side">匯入相片</button>
+    <button id="shutter" aria-label="拍照"></button>
+    <button id="doneBtn" class="side primary" style="visibility:hidden">完成 (0)</button>
+  </div>
+</section>
+
+<!-- 裁切 -->
+<section id="editScreen" class="screen">
+  <div class="title">拖曳四個角，對準文件邊緣</div>
+  <div class="stage"><canvas id="edCanvas"></canvas></div>
+  <div class="tools">
+    <button id="edCancel">取消</button>
+    <button id="edAuto">重新偵測</button>
+    <button id="edFull">全圖</button>
+    <button id="edOk" class="primary">確認裁切</button>
+  </div>
+</section>
+
+<!-- 結果 -->
+<section id="resScreen" class="screen">
+  <div class="previewWrap"><canvas id="preview"></canvas></div>
+  <div class="thumbs" id="thumbs"></div>
+  <div class="panel">
+    <div class="seg" id="modeSeg">
+      <button data-mode="orig">原圖</button>
+      <button data-mode="color">彩色增強</button>
+      <button data-mode="gray">灰階</button>
+      <button data-mode="bw" class="on">黑白</button>
+    </div>
+    <div class="row" id="bwRow">
+      <label>淡</label><input type="range" id="bwRange" min="1" max="100" value="60"><label>濃 (黑白對比)</label>
+    </div>
+    <div class="row">
+      <label>PDF 紙張</label>
+      <select id="pageSize"><option value="a4">A4</option><option value="fit">依圖片大小</option></select>
+      <button id="rotBtn">旋轉 90°</button>
+      <button id="delBtn" class="danger">刪除此頁</button>
+    </div>
+    <div class="row">
+      <button id="moreBtn">＋ 繼續拍攝</button>
+      <button id="imgBtn">存成圖片</button>
+      <button id="shareBtn" style="display:none">分享</button>
+      <button id="pdfBtn" class="primary">下載 PDF</button>
+    </div>
+  </div>
+</section>
+
+<input type="file" id="fileIn" accept="image/*" multiple hidden>
+<input type="file" id="camIn" accept="image/*" capture="environment" hidden>
+<div id="toast"></div>
+
+<script>
+'use strict';
+/* ================= 影像處理工具 ================= */
+const $ = id => document.getElementById(id);
+
+function toGray(d,w,h){const g=new Uint8Array(w*h);for(let i=0,j=0;i<g.length;i++,j+=4)g[i]=(d[j]*77+d[j+1]*150+d[j+2]*29)>>8;return g;}
+
+function boxBlur(src,w,h,r){
+  const tmp=new Float32Array(w*h),out=new Uint8Array(w*h),n=2*r+1;
+  for(let y=0;y<h;y++){
+    const o=y*w;let s=0;
+    for(let k=-r;k<=r;k++)s+=src[o+Math.min(w-1,Math.max(0,k))];
+    for(let x=0;x<w;x++){
+      tmp[o+x]=s/n;
+      s+=src[o+Math.min(w-1,x+r+1)]-src[o+Math.max(0,x-r)];
+    }
+  }
+  for(let x=0;x<w;x++){
+    let s=0;
+    for(let k=-r;k<=r;k++)s+=tmp[Math.min(h-1,Math.max(0,k))*w+x];
+    for(let y=0;y<h;y++){
+      out[y*w+x]=s/n;
+      s+=tmp[Math.min(h-1,y+r+1)*w+x]-tmp[Math.max(0,y-r)*w+x];
+    }
+  }
+  return out;
+}
+
+function dilate(m,w,h){
+  const t=new Uint8Array(w*h),o=new Uint8Array(w*h);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=y*w+x;t[i]=m[i]||(x>0&&m[i-1])||(x<w-1&&m[i+1])?1:0;}
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=y*w+x;o[i]=t[i]||(y>0&&t[i-w])||(y<h-1&&t[i+w])?1:0;}
+  return o;
+}
+
+function otsu(g){
+  const hist=new Float64Array(256);for(let i=0;i<g.length;i++)hist[g[i]]++;
+  const total=g.length;let sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];
+  let sb=0,wb=0,best=0,thr=128;
+  for(let t=0;t<256;t++){
+    wb+=hist[t];if(!wb)continue;const wf=total-wb;if(!wf)break;
+    sb+=t*hist[t];const mb=sb/wb,mf=(sum-sb)/wf,v=wb*wf*(mb-mf)*(mb-mf);
+    if(v>best){best=v;thr=t;}
+  }
+  return thr;
+}
+
+const cross=(a,b)=>a[0]*b[1]-a[1]*b[0];
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1]];
+function polyArea(P){let s=0;for(let i=0;i<P.length;i++){const a=P[i],b=P[(i+1)%P.length];s+=a[0]*b[1]-a[1]*b[0];}return Math.abs(s)/2;}
+
+function convexHull(pts){
+  pts.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+  const cr=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]);
+  const lo=[];for(const p of pts){while(lo.length>=2&&cr(lo[lo.length-2],lo[lo.length-1],p)<=0)lo.pop();lo.push(p);}
+  const up=[];for(let i=pts.length-1;i>=0;i--){const p=pts[i];while(up.length>=2&&cr(up[up.length-2],up[up.length-1],p)<=0)up.pop();up.push(p);}
+  lo.pop();up.pop();return lo.concat(up);
+}
+
+/* 把凸多邊形逐步縮成四邊形：每次合併「新增面積最小」的相鄰兩頂點 */
+function reduceTo4(P){
+  P=P.slice();
+  while(P.length>4){
+    const n=P.length;let bi=-1,bA=Infinity,bX=null;
+    for(let i=0;i<n;i++){
+      const a=P[(i-1+n)%n],b=P[i],c=P[(i+1)%n],d=P[(i+2)%n];
+      const r=sub(b,a),q=sub(d,c),den=cross(r,q);
+      if(Math.abs(den)<1e-9)continue;
+      const ca=sub(c,a),t=cross(ca,q)/den,s=cross(ca,r)/den;
+      if(t<=1||s>=0)continue;
+      const X=[a[0]+t*r[0],a[1]+t*r[1]];
+      const area=Math.abs(cross(sub(X,b),sub(c,b)))/2;
+      if(area<bA){bA=area;bi=i;bX=X;}
+    }
+    if(bi<0){ // 後備：直接刪掉三角面積最小的頂點
+      let mi=0,ma=Infinity;
+      for(let i=0;i<n;i++){const a=P[(i-1+n)%n],b=P[i],c=P[(i+1)%n];const ar=Math.abs(cross(sub(b,a),sub(c,a)));if(ar<ma){ma=ar;mi=i;}}
+      P.splice(mi,1);continue;
+    }
+    const P2=[];
+    for(let k=0;k<n;k++){if(k===bi)P2.push(bX);else if(k===(bi+1)%n)continue;else P2.push(P[k]);}
+    P=P2;
+  }
+  return P;
+}
+
+function orderQuad(Q){
+  const cx=Q.reduce((s,p)=>s+p[0],0)/4,cy=Q.reduce((s,p)=>s+p[1],0)/4;
+  Q=Q.slice().sort((a,b)=>Math.atan2(a[1]-cy,a[0]-cx)-Math.atan2(b[1]-cy,b[0]-cx));
+  let k=0,m=Infinity;for(let i=0;i<4;i++){const v=Q[i][0]+Q[i][1];if(v<m){m=v;k=i;}}
+  return [Q[k],Q[(k+1)%4],Q[(k+2)%4],Q[(k+3)%4]]; // TL,TR,BR,BL
+}
+
+function compQuad(mask,w,h){
+  const N=w*h,lab=new Int32Array(N),stack=new Int32Array(N);
+  let best=0,bestCnt=0,cur=0;
+  for(let s=0;s<N;s++){
+    if(!mask[s]||lab[s])continue;
+    cur++;let sp=0,cnt=0;stack[sp++]=s;lab[s]=cur;
+    while(sp){
+      const i=stack[--sp];cnt++;const x=i%w;
+      if(x>0&&mask[i-1]&&!lab[i-1]){lab[i-1]=cur;stack[sp++]=i-1;}
+      if(x<w-1&&mask[i+1]&&!lab[i+1]){lab[i+1]=cur;stack[sp++]=i+1;}
+      if(i>=w&&mask[i-w]&&!lab[i-w]){lab[i-w]=cur;stack[sp++]=i-w;}
+      if(i<N-w&&mask[i+w]&&!lab[i+w]){lab[i+w]=cur;stack[sp++]=i+w;}
+    }
+    if(cnt>bestCnt){bestCnt=cnt;best=cur;}
+  }
+  if(!best)return null;
+  const pts=[];
+  for(let y=0;y<h;y++){let mn=-1,mx=-1;for(let x=0;x<w;x++)if(lab[y*w+x]===best){if(mn<0)mn=x;mx=x;}if(mn>=0){pts.push([mn,y]);pts.push([mx,y]);}}
+  const hull=convexHull(pts);
+  if(hull.length<4)return null;
+  const hullArea=polyArea(hull);
+  const quad=orderQuad(reduceTo4(hull));
+  const quadArea=polyArea(quad);
+  if(quadArea<1)return null;
+  const frac=quadArea/N;
+  if(frac<0.12||frac>0.97)return null;
+  // 四邊形是否近似矩形（角度 50°~130°）
+  let ok=true;
+  for(let i=0;i<4;i++){
+    const a=sub(quad[(i+3)%4],quad[i]),b=sub(quad[(i+1)%4],quad[i]);
+    const cs=(a[0]*b[0]+a[1]*b[1])/(Math.hypot(...a)*Math.hypot(...b)+1e-9);
+    if(Math.abs(cs)>0.64)ok=false;
+  }
+  let touch=0;const mx=w*0.015,my=h*0.015;
+  for(const p of quad)if(p[0]<mx||p[0]>w-1-mx||p[1]<my||p[1]>h-1-my)touch++;
+  const fit=Math.min(1,hullArea/quadArea);
+  const score=Math.pow(fit,3)*Math.sqrt(frac)*(ok?1:0.4)*Math.pow(0.85,touch);
+  return {quad,score};
+}
+
+/* 偵測文件四邊形。回傳 [[x,y]*4]（影像像素座標，TL,TR,BR,BL）或 null */
+function detectQuad(data,w,h){
+  const g=toGray(data,w,h),bl=boxBlur(g,w,h,1);
+  const mag=new Float32Array(w*h);let sum=0,sum2=0,n=0;
+  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){
+    const i=y*w+x;
+    const gx=-bl[i-w-1]+bl[i-w+1]-2*bl[i-1]+2*bl[i+1]-bl[i+w-1]+bl[i+w+1];
+    const gy=-bl[i-w-1]-2*bl[i-w]-bl[i-w+1]+bl[i+w-1]+2*bl[i+w]+bl[i+w+1];
+    const m=Math.abs(gx)+Math.abs(gy);mag[i]=m;sum+=m;sum2+=m*m;n++;
+  }
+  const mean=sum/n,sd=Math.sqrt(Math.max(0,sum2/n-mean*mean));
+  const thr=Math.max(80,mean+0.8*sd);
+  let em=new Uint8Array(w*h);for(let i=0;i<em.length;i++)em[i]=mag[i]>thr?1:0;
+  em=dilate(dilate(em,w,h),w,h);
+  const t=otsu(bl),bm=new Uint8Array(w*h);for(let i=0;i<bm.length;i++)bm[i]=bl[i]>t?1:0;
+  const cands=[compQuad(em,w,h),compQuad(bm,w,h)].filter(Boolean).sort((a,b)=>b.score-a.score);
+  return cands.length?cands[0].quad:null;
+}
+
+function detectOnCanvas(cv){
+  const W=Math.min(320,cv.width),H=Math.max(1,Math.round(cv.height*W/cv.width));
+  const t=document.createElement('canvas');t.width=W;t.height=H;
+  const x=t.getContext('2d',{willReadFrequently:true});x.drawImage(cv,0,0,W,H);
+  const q=detectQuad(x.getImageData(0,0,W,H).data,W,H);
+  if(!q)return null;
+  return q.map(p=>[p[0]/W*cv.width,p[1]/H*cv.height]);
+}
+function defaultQuad(w,h,m=0.06){return [[w*m,h*m],[w*(1-m),h*m],[w*(1-m),h*(1-m)],[w*m,h*(1-m)]];}
+
+/* 透視轉換 */
+function homography(src,dst){
+  const A=[];
+  for(let i=0;i<4;i++){const [x,y]=src[i],[X,Y]=dst[i];
+    A.push([x,y,1,0,0,0,-x*X,-y*X,X]);A.push([0,0,0,x,y,1,-x*Y,-y*Y,Y]);}
+  for(let c=0;c<8;c++){
+    let p=c;for(let r=c+1;r<8;r++)if(Math.abs(A[r][c])>Math.abs(A[p][c]))p=r;
+    [A[c],A[p]]=[A[p],A[c]];
+    for(let r=0;r<8;r++){if(r===c)continue;const f=A[r][c]/A[c][c];for(let k=c;k<9;k++)A[r][k]-=f*A[c][k];}
+  }
+  return [...A.map((r,i)=>r[8]/r[i]),1];
+}
+
+function warp(srcCv,q,maxSide=2400){
+  const d=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
+  let W=Math.max(d(q[0],q[1]),d(q[3],q[2])),H=Math.max(d(q[0],q[3]),d(q[1],q[2]));
+  const sc=Math.min(1,maxSide/Math.max(W,H));W=Math.max(8,Math.round(W*sc));H=Math.max(8,Math.round(H*sc));
+  const Hm=homography([[0,0],[W,0],[W,H],[0,H]],q);
+  const sw=srcCv.width,sh=srcCv.height;
+  const sd=srcCv.getContext('2d',{willReadFrequently:true}).getImageData(0,0,sw,sh).data;
+  const out=document.createElement('canvas');out.width=W;out.height=H;
+  const ox=out.getContext('2d'),od=ox.createImageData(W,H),o=od.data;
+  for(let v=0;v<H;v++){
+    for(let u=0;u<W;u++){
+      const px=u+0.5,py=v+0.5,z=Hm[6]*px+Hm[7]*py+1;
+      let x=(Hm[0]*px+Hm[1]*py+Hm[2])/z-0.5,y=(Hm[3]*px+Hm[4]*py+Hm[5])/z-0.5;
+      x=x<0?0:x>sw-1.001?sw-1.001:x;y=y<0?0:y>sh-1.001?sh-1.001:y;
+      const x0=x|0,y0=y|0,fx=x-x0,fy=y-y0,i=(y0*sw+x0)*4,j=i+sw*4,k=(v*W+u)*4;
+      const w00=(1-fx)*(1-fy),w10=fx*(1-fy),w01=(1-fx)*fy,w11=fx*fy;
+      o[k]=sd[i]*w00+sd[i+4]*w10+sd[j]*w01+sd[j+4]*w11;
+      o[k+1]=sd[i+1]*w00+sd[i+5]*w10+sd[j+1]*w01+sd[j+5]*w11;
+      o[k+2]=sd[i+2]*w00+sd[i+6]*w10+sd[j+2]*w01+sd[j+6]*w11;
+      o[k+3]=255;
+    }
+  }
+  ox.putImageData(od,0,0);return out;
+}
+
+/* ================= 濾鏡 ================= */
+const settings={mode:'bw',bw:60,size:'a4'};
+const bwT=()=>0.70+settings.bw/100*0.27; // 0.70~0.97
+
+function applyFilter(cv){
+  if(settings.mode==='orig')return cv;
+  const W=cv.width,H=cv.height,ctx=cv.getContext('2d',{willReadFrequently:true});
+  const img=ctx.getImageData(0,0,W,H),d=img.data;
+  // 以縮小圖估算「紙張光照背景」，用來去陰影
+  const s=Math.max(1,Math.round(Math.max(W,H)/300)),sw=Math.ceil(W/s),sh=Math.ceil(H/s);
+  const small=new Uint8Array(sw*sh);
+  for(let y=0;y<sh;y++)for(let x=0;x<sw;x++){
+    let a=0,c=0;
+    for(let yy=y*s;yy<Math.min(H,y*s+s);yy++)for(let xx=x*s;xx<Math.min(W,x*s+s);xx++){const i=(yy*W+xx)*4;a+=(d[i]*77+d[i+1]*150+d[i+2]*29)>>8;c++;}
+    small[y*sw+x]=a/c;
+  }
+  const R=Math.max(3,Math.round(Math.min(sw,sh)/8));
+  const bg=boxBlur(boxBlur(small,sw,sh,R),sw,sh,Math.max(1,R>>1));
+  const t=bwT(),mode=settings.mode;
+  for(let y=0;y<H;y++){
+    const fy=Math.min(sh-1.001,Math.max(0,(y+0.5)/s-0.5)),y0=fy|0,ty=fy-y0;
+    for(let x=0;x<W;x++){
+      const fx=Math.min(sw-1.001,Math.max(0,(x+0.5)/s-0.5)),x0=fx|0,tx=fx-x0;
+      const b0=y0*sw+x0;
+      const b=(bg[b0]*(1-tx)+bg[b0+1]*tx)*(1-ty)+(bg[b0+sw]*(1-tx)+bg[b0+sw+1]*tx)*ty+1;
+      const i=(y*W+x)*4;
+      if(mode==='color'){
+        const f=Math.min(2.5,250/b);
+        d[i]=Math.min(255,d[i]*f);d[i+1]=Math.min(255,d[i+1]*f);d[i+2]=Math.min(255,d[i+2]*f);
+      }else{
+        const g=(d[i]*77+d[i+1]*150+d[i+2]*29)>>8,r=g/b;let v;
+        if(mode==='bw')v=r<t?0:255;
+        else{v=(r-0.4)/0.55;v=v<0?0:v>1?255:v*255;}
+        d[i]=d[i+1]=d[i+2]=v;
+      }
+    }
+  }
+  ctx.putImageData(img,0,0);return cv;
+}
+
+/* ================= 頁面資料 ================= */
+const pages=[];let cur=0;
+
+function renderPage(p,maxSide){
+  const c=p.base,rot=p.rot%4,swap=rot%2===1;
+  const w=swap?c.height:c.width,h=swap?c.width:c.height;
+  const sc=Math.min(1,maxSide/Math.max(w,h));
+  const W=Math.max(1,Math.round(w*sc)),H=Math.max(1,Math.round(h*sc));
+  const o=document.createElement('canvas');o.width=W;o.height=H;
+  const x=o.getContext('2d',{willReadFrequently:true});
+  x.imageSmoothingQuality='high';
+  x.translate(W/2,H/2);x.rotate(rot*Math.PI/2);
+  const dw=swap?H:W,dh=swap?W:H;
+  x.drawImage(c,-dw/2,-dh/2,dw,dh);
+  return applyFilter(o);
+}
+
+/* ================= PDF 產生（無外部函式庫） ================= */
+function buildPDF(items,size){
+  const enc=new TextEncoder(),chunks=[],offs=[];let pos=0;
+  const push=d=>{const b=typeof d==='string'?enc.encode(d):d;chunks.push(b);pos+=b.length;};
+  const begin=n=>{offs[n]=pos;push(n+' 0 obj\n');};
+  push('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
+  const N=2+items.length*3;
+  begin(1);push('<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+  begin(2);push('<< /Type /Pages /Count '+items.length+' /Kids ['+items.map((_,i)=>(3+i*3)+' 0 R').join(' ')+'] >>\nendobj\n');
+  items.forEach((it,i)=>{
+    const po=3+i*3,co=po+1,io=po+2;
+    let pw,ph,dw,dh,x,y;
+    if(size==='a4'){
+      const land=it.w>it.h;pw=land?841.89:595.28;ph=land?595.28:841.89;
+      const sc=Math.min(pw/it.w,ph/it.h);dw=it.w*sc;dh=it.h*sc;x=(pw-dw)/2;y=(ph-dh)/2;
+    }else{pw=dw=it.w*72/150;ph=dh=it.h*72/150;x=y=0;}
+    const f=v=>v.toFixed(2);
+    begin(po);push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 '+f(pw)+' '+f(ph)+'] /Resources << /XObject << /Im0 '+io+' 0 R >> >> /Contents '+co+' 0 R >>\nendobj\n');
+    const cs='q '+f(dw)+' 0 0 '+f(dh)+' '+f(x)+' '+f(y)+' cm /Im0 Do Q';
+    begin(co);push('<< /Length '+cs.length+' >>\nstream\n'+cs+'\nendstream\nendobj\n');
+    begin(io);push('<< /Type /XObject /Subtype /Image /Width '+it.w+' /Height '+it.h+' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length '+it.jpeg.length+' >>\nstream\n');
+    push(it.jpeg);push('\nendstream\nendobj\n');
+  });
+  const xref=pos;
+  push('xref\n0 '+(N+1)+'\n0000000000 65535 f \n');
+  for(let n=1;n<=N;n++)push(String(offs[n]).padStart(10,'0')+' 00000 n \n');
+  push('trailer\n<< /Size '+(N+1)+' /Root 1 0 R >>\nstartxref\n'+xref+'\n%%EOF');
+  return new Blob(chunks,{type:'application/pdf'});
+}
+
+const toBlob=(cv,type,q)=>new Promise(r=>cv.toBlob(r,type,q));
+function download(blob,name){
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;
+  document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+}
+const stamp=()=>{const d=new Date(),p=n=>String(n).padStart(2,'0');return d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'-'+p(d.getHours())+p(d.getMinutes())+p(d.getSeconds());};
+
+async function makePDF(){
+  const items=[];
+  for(const p of pages){
+    const cv=renderPage(p,2400);
+    const blob=await toBlob(cv,'image/jpeg',settings.mode==='bw'?0.85:0.9);
+    items.push({w:cv.width,h:cv.height,jpeg:new Uint8Array(await blob.arrayBuffer())});
+  }
+  return buildPDF(items,settings.size);
+}
+
+/* ================= UI 控制 ================= */
+function toast(msg,ms=2200){const t=$('toast');t.textContent=msg;t.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>t.style.display='none',ms);}
+function show(name){
+  for(const id of ['camScreen','editScreen','resScreen'])$(id).classList.toggle('active',id===name);
+  if(name==='camScreen')startCamera();else stopCamera();
+  if(name==='editScreen')requestAnimationFrame(()=>{sizeEditor();drawEditor();});
+  if(name==='resScreen')refreshResult(true);
+}
+function updateDone(){const b=$('doneBtn');b.style.visibility=pages.length?'visible':'hidden';b.textContent='完成 ('+pages.length+')';}
+
+/* ---------- 相機 ---------- */
+const video=$('video'),ovl=$('overlay'),small=document.createElement('canvas');
+let stream=null,facing='environment',liveQuad=null,missing=0,stableSince=0,loopTimer=0,camToken=0;
+
+async function startCamera(){
+  if(stream)return;
+  const tok=++camToken;
+  const hint=$('hint');hint.className='hint';hint.textContent='將文件放進畫面，綠框會自動框住四個角';
+  try{
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw new Error('此瀏覽器不支援相機（需使用 https 或 localhost）');
+    const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:2560},height:{ideal:1440}},audio:false});
+    if(tok!==camToken||!$('camScreen').classList.contains('active')){s.getTracks().forEach(t=>t.stop());return;}
+    stream=s;video.srcObject=s;await video.play().catch(()=>{});
+    liveQuad=null;missing=0;stableSince=0;liveLoop();
+  }catch(e){
+    hint.className='hint err';
+    hint.innerHTML='無法開啟相機：'+(e.message||e.name)+'<br><br><button id="sysCam" class="primary">用系統相機拍照</button>';
+    $('sysCam').onclick=()=>$('camIn').click();
+  }
+}
+function stopCamera(){
+  camToken++;clearTimeout(loopTimer);
+  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}
+  video.srcObject=null;
+}
+function liveLoop(){
+  clearTimeout(loopTimer);
+  if(!stream)return;
+  if(video.readyState>=2&&video.videoWidth){
+    const vw=video.videoWidth,vh=video.videoHeight,W=200,H=Math.round(W*vh/vw);
+    small.width=W;small.height=H;
+    const x=small.getContext('2d',{willReadFrequently:true});x.drawImage(video,0,0,W,H);
+    const q=detectQuad(x.getImageData(0,0,W,H).data,W,H);
+    if(q){
+      const n=q.map(p=>[p[0]/W,p[1]/H]);missing=0;
+      if(!liveQuad)liveQuad=n;
+      else{
+        const dist=n.reduce((s,p,i)=>s+Math.hypot(p[0]-liveQuad[i][0],p[1]-liveQuad[i][1]),0)/4;
+        if(dist<0.012){if(!stableSince)stableSince=performance.now();}else stableSince=0;
+        const a=dist>0.08?1:0.45;
+        liveQuad=liveQuad.map((p,i)=>[p[0]+(n[i][0]-p[0])*a,p[1]+(n[i][1]-p[1])*a]);
+      }
+    }else if(++missing>4){liveQuad=null;stableSince=0;}
+    drawOverlay();
+    if($('autoShot').checked&&liveQuad&&stableSince&&performance.now()-stableSince>1300){stableSince=0;capture();return;}
+  }
+  loopTimer=setTimeout(liveLoop,110);
+}
+function drawOverlay(){
+  const dpr=devicePixelRatio||1,cw=ovl.clientWidth,ch=ovl.clientHeight;
+  if(ovl.width!==cw*dpr||ovl.height!==ch*dpr){ovl.width=cw*dpr;ovl.height=ch*dpr;}
+  const g=ovl.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,cw,ch);
+  if(!liveQuad||!video.videoWidth)return;
+  const vw=video.videoWidth,vh=video.videoHeight,s=Math.min(cw/vw,ch/vh),ox=(cw-vw*s)/2,oy=(ch-vh*s)/2;
+  const P=liveQuad.map(p=>[ox+p[0]*vw*s,oy+p[1]*vh*s]);
+  g.beginPath();P.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath();
+  g.fillStyle='rgba(47,220,120,.18)';g.fill();g.lineWidth=3;g.strokeStyle='#2fdc78';g.stroke();
+  g.fillStyle='#2fdc78';P.forEach(p=>{g.beginPath();g.arc(p[0],p[1],6,0,7);g.fill();});
+}
+function capture(){
+  if(!video.videoWidth)return;
+  const c=document.createElement('canvas');c.width=video.videoWidth;c.height=video.videoHeight;
+  c.getContext('2d').drawImage(video,0,0);
+  let q=liveQuad?liveQuad.map(p=>[p[0]*c.width,p[1]*c.height]):detectOnCanvas(c);
+  openEditor(c,q);
+}
+
+/* ---------- 匯入 ---------- */
+const queue=[];
+async function loadFile(f){
+  let bmp;
+  try{bmp=await createImageBitmap(f,{imageOrientation:'from-image'});}
+  catch(e){bmp=await new Promise((res,rej)=>{const im=new Image();im.onload=()=>res(im);im.onerror=rej;im.src=URL.createObjectURL(f);});}
+  const w=bmp.width||bmp.naturalWidth,h=bmp.height||bmp.naturalHeight,sc=Math.min(1,3200/Math.max(w,h));
+  const c=document.createElement('canvas');c.width=Math.round(w*sc);c.height=Math.round(h*sc);
+  c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+  if(bmp.close)bmp.close();
+  return c;
+}
+async function nextFromQueue(){
+  while(queue.length){
+    try{const c=await loadFile(queue.shift());openEditor(c,detectOnCanvas(c));return;}
+    catch(e){toast('無法讀取這個檔案');}
+  }
+  if(pages.length)show('resScreen');else show('camScreen');
+}
+function takeFiles(files){queue.push(...files);nextFromQueue();}
+$('importBtn').onclick=()=>$('fileIn').click();
+$('fileIn').onchange=e=>{const f=[...e.target.files];e.target.value='';if(f.length)takeFiles(f);};
+$('camIn').onchange=e=>{const f=[...e.target.files];e.target.value='';if(f.length)takeFiles(f);};
+
+/* ---------- 裁切編輯 ---------- */
+const ed={img:null,q:null,s:1,ox:0,oy:0,drag:-1,cssW:0,cssH:0};
+const edCv=$('edCanvas');
+function openEditor(canvas,q){
+  ed.img=canvas;ed.q=(q||defaultQuad(canvas.width,canvas.height)).map(p=>p.slice());ed.drag=-1;
+  show('editScreen');
+  if(!q)toast('找不到文件邊緣，請手動拖曳四個角');
+}
+function sizeEditor(){
+  const dpr=devicePixelRatio||1;ed.cssW=edCv.clientWidth;ed.cssH=edCv.clientHeight;
+  edCv.width=ed.cssW*dpr;edCv.height=ed.cssH*dpr;
+  if(!ed.img)return;
+  const pad=22;ed.s=Math.min((ed.cssW-pad*2)/ed.img.width,(ed.cssH-pad*2)/ed.img.height);
+  ed.ox=(ed.cssW-ed.img.width*ed.s)/2;ed.oy=(ed.cssH-ed.img.height*ed.s)/2;
+}
+const e2s=p=>[ed.ox+p[0]*ed.s,ed.oy+p[1]*ed.s];
+function drawEditor(){
+  if(!ed.img)return;
+  const dpr=devicePixelRatio||1,g=edCv.getContext('2d');
+  g.setTransform(dpr,0,0,dpr,0,0);g.clearRect(0,0,ed.cssW,ed.cssH);
+  g.drawImage(ed.img,ed.ox,ed.oy,ed.img.width*ed.s,ed.img.height*ed.s);
+  const P=ed.q.map(e2s);
+  g.beginPath();P.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath();
+  g.fillStyle='rgba(47,125,246,.2)';g.fill();g.lineWidth=2.5;g.strokeStyle='#2f9bff';g.stroke();
+  P.forEach((p,i)=>{g.beginPath();g.arc(p[0],p[1],i===ed.drag?15:12,0,7);g.fillStyle='rgba(255,255,255,.9)';g.fill();g.lineWidth=3;g.strokeStyle='#2f7df6';g.stroke();});
+  if(ed.drag>=0){ // 放大鏡
+    const r=56,zoom=2.6,pt=ed.q[ed.drag],sp=P[ed.drag];
+    const cx=(sp[0]<150&&sp[1]<170)?ed.cssW-r-12:r+12,cy=r+12;
+    const src=2*r/(ed.s*zoom);
+    g.save();g.beginPath();g.arc(cx,cy,r,0,7);g.clip();g.fillStyle='#000';g.fillRect(cx-r,cy-r,2*r,2*r);
+    g.drawImage(ed.img,pt[0]-src/2,pt[1]-src/2,src,src,cx-r,cy-r,2*r,2*r);
+    g.restore();
+    g.beginPath();g.arc(cx,cy,r,0,7);g.lineWidth=3;g.strokeStyle='#fff';g.stroke();
+    g.lineWidth=1;g.strokeStyle='#ff3b3b';g.beginPath();g.moveTo(cx-10,cy);g.lineTo(cx+10,cy);g.moveTo(cx,cy-10);g.lineTo(cx,cy+10);g.stroke();
+  }
+}
+function evPos(e){const r=edCv.getBoundingClientRect();return [e.clientX-r.left,e.clientY-r.top];}
+edCv.addEventListener('pointerdown',e=>{
+  const [x,y]=evPos(e);let b=-1,bd=44;
+  ed.q.forEach((p,i)=>{const s=e2s(p),d=Math.hypot(s[0]-x,s[1]-y);if(d<bd){bd=d;b=i;}});
+  ed.drag=b;if(b>=0){edCv.setPointerCapture(e.pointerId);moveHandle(x,y);}
+});
+edCv.addEventListener('pointermove',e=>{if(ed.drag>=0){const [x,y]=evPos(e);moveHandle(x,y);}});
+const endDrag=()=>{ed.drag=-1;drawEditor();};
+edCv.addEventListener('pointerup',endDrag);edCv.addEventListener('pointercancel',endDrag);
+function moveHandle(x,y){
+  const px=Math.min(ed.img.width,Math.max(0,(x-ed.ox)/ed.s)),py=Math.min(ed.img.height,Math.max(0,(y-ed.oy)/ed.s));
+  ed.q[ed.drag]=[px,py];drawEditor();
+}
+$('edAuto').onclick=()=>{const q=detectOnCanvas(ed.img);if(q)ed.q=q;else toast('偵測不到，請手動調整');drawEditor();};
+$('edFull').onclick=()=>{ed.q=defaultQuad(ed.img.width,ed.img.height,0);drawEditor();};
+$('edCancel').onclick=()=>{ed.img=null;if(queue.length)nextFromQueue();else show(pages.length?'resScreen':'camScreen');};
+$('edOk').onclick=()=>{
+  const btn=$('edOk');btn.disabled=true;
+  setTimeout(()=>{
+    try{
+      pages.push({base:warp(ed.img,ed.q),rot:0});cur=pages.length-1;updateDone();ed.img=null;
+      if(queue.length)nextFromQueue();else show('resScreen');
+    }finally{btn.disabled=false;}
+  },30);
+};
+addEventListener('resize',()=>{
+  if($('editScreen').classList.contains('active')){sizeEditor();drawEditor();}
+  if($('camScreen').classList.contains('active'))drawOverlay();
+});
+
+/* ---------- 結果頁 ---------- */
+function drawPreview(){
+  if(!pages.length)return;
+  const dpr=Math.min(2,devicePixelRatio||1),box=$('preview').parentElement;
+  const cv=renderPage(pages[cur],Math.max(500,Math.min(1800,Math.max(box.clientWidth,box.clientHeight)*dpr)));
+  const p=$('preview');p.width=cv.width;p.height=cv.height;p.getContext('2d').drawImage(cv,0,0);
+  // 以 CSS 控制顯示大小，維持比例
+  const sc=Math.min((box.clientWidth-20)/cv.width,(box.clientHeight-20)/cv.height);
+  p.style.width=Math.round(cv.width*sc)+'px';p.style.height=Math.round(cv.height*sc)+'px';
+}
+function drawThumbs(){
+  const box=$('thumbs');box.innerHTML='';
+  pages.forEach((pg,i)=>{
+    const d=document.createElement('div');d.className='th'+(i===cur?' sel':'');
+    d.appendChild(renderPage(pg,200));
+    d.onclick=()=>{cur=i;refreshResult();};
+    box.appendChild(d);
+  });
+}
+function refreshResult(thumbs=true){
+  if(!pages.length){show('camScreen');return;}
+  cur=Math.min(cur,pages.length-1);
+  document.querySelectorAll('#modeSeg button').forEach(b=>b.classList.toggle('on',b.dataset.mode===settings.mode));
+  $('bwRow').style.display=settings.mode==='bw'?'flex':'none';
+  $('bwRange').value=settings.bw;$('pageSize').value=settings.size;
+  $('shareBtn').style.display=(navigator.canShare&&navigator.canShare({files:[new File([''],'a.pdf',{type:'application/pdf'})]}))?'':'none';
+  requestAnimationFrame(()=>{drawPreview();if(thumbs)drawThumbs();});
+}
+document.querySelectorAll('#modeSeg button').forEach(b=>b.onclick=()=>{settings.mode=b.dataset.mode;refreshResult();});
+let rafP=0;
+$('bwRange').oninput=e=>{settings.bw=+e.target.value;cancelAnimationFrame(rafP);rafP=requestAnimationFrame(drawPreview);};
+$('bwRange').onchange=()=>drawThumbs();
+$('pageSize').onchange=e=>{settings.size=e.target.value;};
+$('rotBtn').onclick=()=>{pages[cur].rot=(pages[cur].rot+1)%4;refreshResult();};
+$('delBtn').onclick=()=>{pages.splice(cur,1);updateDone();cur=Math.max(0,cur-1);refreshResult();};
+$('moreBtn').onclick=()=>show('camScreen');
+$('doneBtn').onclick=()=>show('resScreen');
+$('shutter').onclick=capture;
+$('flipBtn').onclick=()=>{facing=facing==='environment'?'user':'environment';stopCamera();startCamera();};
+$('imgBtn').onclick=async()=>{
+  const cv=renderPage(pages[cur],2400),png=settings.mode==='bw';
+  download(await toBlob(cv,png?'image/png':'image/jpeg',0.92),'scan-'+stamp()+(png?'.png':'.jpg'));
+};
+async function withBusy(btn,fn){const t=btn.textContent;btn.disabled=true;btn.textContent='處理中…';try{await fn();}catch(e){toast('失敗：'+e.message);}finally{btn.disabled=false;btn.textContent=t;}}
+$('pdfBtn').onclick=()=>withBusy($('pdfBtn'),async()=>{download(await makePDF(),'scan-'+stamp()+'.pdf');});
+$('shareBtn').onclick=()=>withBusy($('shareBtn'),async()=>{
+  const f=new File([await makePDF()],'scan-'+stamp()+'.pdf',{type:'application/pdf'});
+  await navigator.share({files:[f]}).catch(()=>{});
+});
+
+updateDone();startCamera();
+</script>
+</body>
+</html>
